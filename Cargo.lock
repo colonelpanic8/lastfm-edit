@@ -5114,6 +5114,7 @@ name = "scrobble-store"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "base64",
  "chrono",
  "clap",
  "dirs 5.0.1",
@@ -5121,6 +5122,8 @@ dependencies = [
  "http-client-2",
  "lastfm-edit",
  "log",
+ "rand 0.8.5",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5128,6 +5131,9 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "toml",
+ "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]

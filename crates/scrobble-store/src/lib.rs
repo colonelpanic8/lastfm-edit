@@ -34,3 +34,8 @@ pub use sync::{
     PauseReason, SyncEngine, SyncEvent, SyncEventBus, SyncEventReceiver, SyncMode, SyncOptions,
     SyncStats, VerifyReport,
 };
+
+#[cfg(feature = "playlists")]
+pub mod playlists;
+#[cfg(feature = "playlists")]
+pub mod spotify;

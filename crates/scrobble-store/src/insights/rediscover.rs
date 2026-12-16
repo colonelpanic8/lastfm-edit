@@ -36,6 +36,12 @@ pub struct History {
     pub counts_complete: bool,
 }
 
+pub(crate) fn score(plays: u64, gap: u64, gap_weight: u8) -> f64 {
+    let weight = f64::from(gap_weight.min(100)) / 100.0;
+    (plays as f64).powf(2.0 * (1.0 - weight))
+        * (gap as f64 / YEAR_SECONDS as f64).powf(2.0 * weight)
+}
+
 impl History {
     pub async fn load(store: &dyn Storage, now: u64) -> Result<Self> {
         let coverage = store.load_coverage().await?;
@@ -59,7 +65,7 @@ impl History {
 
     pub fn rank(&self, options: Options) -> Vec<RankedTrack<'_>> {
         let min_gap = options.min_gap_days.saturating_mul(86_400);
-        let weight = f64::from(options.gap_weight.min(100)) / 100.0;
+
         let mut rows: Vec<_> = self
             .tracks
             .iter()
@@ -69,8 +75,7 @@ impl History {
                     return None;
                 }
                 let years_away = gap as f64 / YEAR_SECONDS as f64;
-                let score =
-                    (stats.count as f64).powf(2.0 * (1.0 - weight)) * years_away.powf(2.0 * weight);
+                let score = score(stats.count, gap, options.gap_weight);
                 Some(RankedTrack {
                     stats,
                     years_away,

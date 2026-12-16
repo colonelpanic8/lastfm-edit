@@ -1,6 +1,9 @@
 //! scrobble-store CLI: synchronize, inspect, and query a local mirror of a Last.fm
 //! scrobble history.
 
+#[path = "spotify/mod.rs"]
+mod spotify;
+
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use clap::{Parser, Subcommand, ValueEnum};
 use scrobble_store::insights::rediscover::{History, Options};
@@ -112,6 +115,12 @@ enum Command {
         #[command(subcommand)]
         query: QueryCommand,
     },
+    /// Create or refresh private Spotify playlists
+    Spotify(spotify::Arguments),
+    /// Import Last.fm tags or list tags in the local library
+    Tags(spotify::Tags),
+    /// Preview a playlist locally, without Spotify access
+    Playlist(spotify::MixOptions),
 }
 
 #[derive(Subcommand)]
@@ -161,6 +170,11 @@ mod anyhow_lite {
 }
 
 async fn run(cli: Cli) -> anyhow_lite::Result<()> {
+    if let Command::Spotify(arguments) = &cli.command {
+        return spotify::run(arguments, cli.username.as_deref(), cli.data_dir.as_deref())
+            .await
+            .map_err(|e| e.to_string().into());
+    }
     let username = cli
         .username
         .clone()
@@ -174,6 +188,12 @@ async fn run(cli: Cli) -> anyhow_lite::Result<()> {
     };
 
     match &cli.command {
+        Command::Spotify(_) => unreachable!(),
+        Command::Tags(_) | Command::Playlist(_) => {
+            return spotify::local(&cli.command, &username, &data_dir)
+                .await
+                .map_err(|e| e.to_string().into())
+        }
         Command::Init { git } => {
             let store = FsStorage::open(&data_dir)?;
             if *git && !data_dir.join(".git").exists() {
