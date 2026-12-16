@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 use scrobble_store::playlists::{sync_tags, Library, Ranking, Result, Rule, Settings, TagSync};
-use scrobble_store::spotify::{uris, Connection, Paths};
+use scrobble_store::spotify::{uris, Connection, Paths, PrivacyRequired};
 use scrobble_store::FsStorage;
 use std::path::Path;
 
@@ -215,17 +215,17 @@ pub(super) async fn run(
         }
     };
     let mut session = connection.session().await?;
-    for mut rule in rules {
+    refresh_mixes(rules, async |rule| {
         let limit = rule.limit;
         rule.validate()?;
         if legacy {
             rule.limit = (limit * 2).min(100);
         }
-        let songs = library.generate(&rule, rand::random())?;
+        let songs = library.generate(rule, rand::random())?;
         println!("{}", rule.name);
         if songs.is_empty() {
             println!("No qualifying songs. Playlist left intact.");
-            continue;
+            return Ok(());
         }
         let rows = session.review(&songs, limit).await?;
         let tracks = uris(&rows, limit);
@@ -242,10 +242,41 @@ pub(super) async fn run(
         }
         if preview {
             println!("{} unique tracks would be synced.", tracks.len());
+        } else if tracks.is_empty() {
+            println!("No Spotify matches. Playlist left intact.");
         } else {
             let url = session.publish(&rule.name, legacy, &tracks).await?;
             println!("Synced {} tracks to {url}", tracks.len());
         }
+        Ok(())
+    })
+    .await
+}
+
+async fn refresh_mixes(
+    rules: Vec<Rule>,
+    mut refresh: impl AsyncFnMut(&mut Rule) -> Result<()>,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    for mut rule in rules {
+        if let Err(error) = refresh(&mut rule).await {
+            if !error.is::<PrivacyRequired>() {
+                return Err(error);
+            }
+            eprintln!("{} — {error}", rule.name);
+            pending.push(rule.name);
+        }
+    }
+    if !pending.is_empty() {
+        return Err(format!(
+            "Make these playlists private in Spotify and retry — {}",
+            pending.join(", ")
+        )
+        .into());
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/spotify_tests.rs"]
+mod tests;

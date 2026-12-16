@@ -1,6 +1,6 @@
 use super::*;
 use scrobble_store::playlists::Song;
-use scrobble_store::spotify::{uris, Choice, Connection, Paths, Review};
+use scrobble_store::spotify::{uris, Choice, Connection, Paths, PrivacyRequired, Review};
 
 #[component]
 pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
@@ -72,14 +72,20 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
                     message.set("Playlist refreshed.".into());
                     published.set(true);
                 }
-                Err(e) => message.set(e.to_string()),
+                Err(e) => {
+                    if let Some(required) = e.downcast_ref::<PrivacyRequired>() {
+                        url.set(required.url.clone());
+                        message.set("No tracks were written. Open the playlist, choose Make private in its menu, then click Publish to Spotify again.".into());
+                    } else {
+                        message.set(e.to_string());
+                    }
+                }
             }
             busy.set(false);
         });
     };
-    let count = songs.len();
+    let tracks = track_count_label(songs.len());
     let matched = uris(&review.read(), 100).len();
-    let noun = if count == 1 { "track" } else { "tracks" };
     let matches_label = if matched == 1 {
         "unique match"
     } else {
@@ -89,7 +95,7 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
         section { class: "card mix",
             div { class: "row rediscover-heading",
                 h2 { "{name}" }
-                span { class: "muted", "{count} {noun}" }
+                span { class: "muted", "{tracks}" }
             }
             if cfg!(target_os = "linux") {
                 div { class: "row",
@@ -138,7 +144,7 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
                 }
                 if !review.read().is_empty() {
                     p { class: "muted",
-                        "Publishing creates a private playlist or replaces the managed playlist with this name."
+                        "Spotify may create an empty public playlist. Publishing replaces the tracks in this mix only after Spotify confirms it’s private."
                     }
                 }
             }

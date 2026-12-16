@@ -7,6 +7,11 @@ use dioxus::prelude::*;
 use scrobble_store::playlists::{Library, Rule, Settings};
 use std::{path::PathBuf, sync::Arc};
 
+fn track_count_label(count: usize) -> String {
+    let unit = if count == 1 { "track" } else { "tracks" };
+    format!("{count} {unit}")
+}
+
 #[derive(Clone)]
 struct Snapshot {
     library: Arc<Library>,

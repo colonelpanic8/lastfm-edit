@@ -107,6 +107,7 @@ pub(super) fn Tags(
         .collect::<Vec<_>>();
     matches.sort_by_key(|s| std::cmp::Reverse(s.stats.count));
     let count = matches.len();
+    let tracks = track_count_label(count);
     let fetched = library.fetched;
     let root = app.store_root.clone();
     let selected_count = selected.read().len();
@@ -168,7 +169,7 @@ pub(super) fn Tags(
         section { class: "card mix",
             div { class: "row rediscover-heading",
                 h2 { "Tag your music" }
-                span { class: "muted", "{count} tracks" }
+                span { class: "muted", "{tracks}" }
             }
             div { class: "rediscover-controls",
                 label {

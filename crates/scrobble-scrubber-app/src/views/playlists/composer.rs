@@ -95,8 +95,9 @@ pub(super) fn Composer(
             Err(e) => status.set(e.to_string()),
         }
     };
-    let track_count = library.songs.len();
+    let tracks = track_count_label(library.songs.len());
     let tag_count = snapshot.counts.len();
+    let tag_unit = if tag_count == 1 { "tag" } else { "tags" };
     rsx! {
         section { class: "card mix",
             div { class: "row rediscover-heading",
@@ -141,7 +142,7 @@ pub(super) fn Composer(
                 }
             }
             p { class: "muted",
-                "{track_count} tracks · {tag_count} tags. Leave tags blank to use the whole library."
+                "{tracks} · {tag_count} {tag_unit}. Leave tags blank to use the whole library."
             }
             if let Err(e) = saved {
                 p { role: "alert", "{e}" }

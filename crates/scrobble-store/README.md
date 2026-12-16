@@ -69,6 +69,13 @@ of that playlist. A new name creates a separate playlist. Empty results leave
 existing playlists intact. The original `spotify sync` playlist stays separate,
 and its name is reserved.
 
+Spotify can initially make an empty playlist public even when the app requests
+a private one. Choose **Open playlist on Spotify**, select **Make private** in
+its menu, then click **Publish to Spotify** again. Your recording choices are
+preserved. The CLI prints a link for each playlist that needs this step.
+`spotify saved` continues refreshing other mixes and exits with an error if
+any playlists still need a privacy change. Rerun it to fill those playlists.
+
 ## Playlist settings
 
 The app and CLI share `~/.config/scrobble-store/<username>/playlists.toml`.

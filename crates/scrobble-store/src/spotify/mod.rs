@@ -5,7 +5,7 @@ use self::api::{http_client, Spotify};
 use crate::durable;
 use crate::insights::rediscover::Options;
 use crate::playlists::{clean, now, Ranking, Result, Rule, Song};
-pub use api::Candidate;
+pub use api::{Candidate, PrivacyRequired};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

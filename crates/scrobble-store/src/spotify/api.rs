@@ -6,6 +6,14 @@ use unicode_normalization::UnicodeNormalization;
 
 const BASE: &str = "https://api.spotify.com/v1";
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Open {url} and choose Make private in the playlist menu, then retry. No tracks were written."
+)]
+pub struct PrivacyRequired {
+    pub url: String,
+}
+
 pub(super) fn http_client() -> Result<Client> {
     Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -187,10 +195,14 @@ impl<'a> Spotify<'a> {
         .await?
         .json::<Playlist>()
         .await?;
+        if visibility.id != playlist {
+            return Err("Spotify returned a different playlist. No tracks were written.".into());
+        }
         if visibility.public != Some(false) {
-            return Err(format!(
-                "Choose Make private in Spotify's playlist menu, then run sync again. https://open.spotify.com/playlist/{playlist}"
-            ).into());
+            return Err(PrivacyRequired {
+                url: format!("https://open.spotify.com/playlist/{playlist}"),
+            }
+            .into());
         }
         send(
             self.client
