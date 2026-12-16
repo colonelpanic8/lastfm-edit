@@ -6,8 +6,10 @@ metadata cleanup. The same Rust backend runs in the Linux desktop and Android bu
 ## Playlists
 
 In **Library → Tags**, import Last.fm tags and edit local tags for tracks,
-artists, or albums. Open **Library → Playlists** to create and save mixes.
-The Linux app can review Spotify matches and publish private playlists.
+artists, or albums. In **Library → Playlists**, choose **All scrobbles**,
+**Liked Songs only** or **Prefer liked** for each mix or group. On Linux,
+use **Connect Spotify & sync** to enable the two Spotify pools. You can
+preview songs locally, review recordings and publish private playlists.
 See [playlist setup and examples](../scrobble-store/README.md).
 
 ## Mobile login

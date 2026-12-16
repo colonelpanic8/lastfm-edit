@@ -1,10 +1,13 @@
 mod composer;
+mod pool;
 mod review;
 mod tags;
 
 use crate::{background::run_off_ui_thread, CoreSignal};
 use dioxus::prelude::*;
-use scrobble_store::playlists::{Library, Rule, Settings};
+use scrobble_store::playlists::{Library, Rule, Settings, Song, TrackPool};
+use scrobble_store::spotify::{Connection, Paths};
+use std::collections::HashMap;
 use std::{path::PathBuf, sync::Arc};
 
 fn track_count_label(count: usize) -> String {
@@ -12,10 +15,40 @@ fn track_count_label(count: usize) -> String {
     format!("{count} {unit}")
 }
 
+fn song_info(song: &Song) -> String {
+    let count = song.stats.count;
+    let plays = match count {
+        0 => "No scrobbles".into(),
+        1 => "1 play".into(),
+        _ => format!("{count} plays"),
+    };
+    let liked = if song.liked.is_empty() {
+        ""
+    } else {
+        " · Liked on Spotify"
+    };
+    format!(" · {} · {plays}{liked}", song.stats.artist)
+}
+
+async fn connect_spotify() -> scrobble_store::playlists::Result<()> {
+    Connection::open(Paths::default())?
+        .login(|url| {
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        })
+        .await
+}
+
+#[derive(Default)]
+struct PoolStats {
+    tracks: usize,
+    tags: Vec<(String, usize)>,
+}
+
 #[derive(Clone)]
 struct Snapshot {
     library: Arc<Library>,
-    counts: Arc<Vec<(String, usize)>>,
+    pools: Arc<HashMap<TrackPool, PoolStats>>,
+    likes_error: Option<String>,
     saved: Arc<Result<Vec<Rule>, String>>,
 }
 impl PartialEq for Snapshot {
@@ -50,14 +83,37 @@ pub fn Workspace(tags: bool, on_mix: EventHandler<()>) -> Element {
             let settings = path(&username)
                 .and_then(|path| Settings::load(&path))
                 .map_err(|e| e.to_string())?;
-            Library::load(&store, settings)
+            let (likes, likes_error) = match Paths::default().cached_likes() {
+                Ok(likes) => (likes, None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            Library::load_with_likes(&store, settings, likes)
                 .await
                 .map(|l| {
-                    let counts = l.tag_counts();
+                    let pools = pool::OPTIONS
+                        .iter()
+                        .map(|&(pool, _)| {
+                            if l.require_pool(pool).is_err() {
+                                return (pool, PoolStats::default());
+                            }
+                            (
+                                pool,
+                                PoolStats {
+                                    tracks: l
+                                        .songs
+                                        .iter()
+                                        .filter(|song| pool.includes(song))
+                                        .count(),
+                                    tags: l.pool_tag_counts(pool),
+                                },
+                            )
+                        })
+                        .collect();
                     let saved = l.expanded().map_err(|e| e.to_string());
                     Snapshot {
                         library: Arc::new(l),
-                        counts: Arc::new(counts),
+                        pools: Arc::new(pools),
+                        likes_error,
                         saved: Arc::new(saved),
                     }
                 })
@@ -83,9 +139,10 @@ pub fn Workspace(tags: bool, on_mix: EventHandler<()>) -> Element {
                 tags::Tags {
                     snapshot: snapshot.clone(),
                     refresh,
-                    on_mix: move |tag: String| {
+                    on_mix: move |(tag, pool): (String, TrackPool)| {
                         rule.set(Rule {
                             name: tag.clone(),
+                            pool,
                             include_any: vec![tag],
                             ..Default::default()
                         });

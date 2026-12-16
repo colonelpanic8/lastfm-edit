@@ -18,6 +18,50 @@ the group and select a generated mix in **Load saved mix**. The group uses
 the most common eligible tags by distinct track count. A group adds its tag
 to the required tags of each mix. Removing a definition leaves Spotify alone.
 
+## Choose a track pool
+
+Select **Track pool** in **Library → Playlists**. Each saved mix or group
+remembers its own pool. Tag suggestions and group sizes use that pool.
+
+| Pool | CLI | Which tracks qualify |
+| --- | --- | --- |
+| All scrobbles | `--pool scrobbles` | Tracks in your Last.fm history. This is the default for new and existing mixes. |
+| Liked Songs only | `--pool liked-only` | Playable tracks saved in Spotify, including ones with no scrobbles. |
+| Prefer liked | `--pool prefer-liked` | Matching likes first, then other scrobbled tracks. Your ranking applies within each set, before the artist cap and track limit. |
+
+The first time you use a Spotify pool on Linux, choose **Connect Spotify & sync**
+to grant read-only access to your library. Use **Sync Liked Songs** to refresh
+the local copy. If you connected before this permission was added, reconnect
+once with the same account. The equivalent CLI commands are
+
+```sh
+scrobble-store spotify login
+scrobble-store spotify sync-likes
+scrobble-store playlist 'Unplayed likes' --pool liked-only --max-plays 0
+scrobble-store spotify mix 'Funk favorites' --pool prefer-liked --tag funk --save --dry-run
+```
+
+**Minimum plays** defaults to zero. Set it to 1 with **Liked Songs only** to
+require both a like and a scrobble. Set **Maximum plays** to 0 to find songs
+you haven't scrobbled. First and last play windows, positive minimum gaps and
+Rediscover require a recorded play. Syncing likes never adds plays to your history.
+
+Use the same pool selector in **Library → Tags** to browse, edit and import
+community tags for just your likes or put them first in each batch.
+**Make playlist** carries the selected pool and tag into the mix builder.
+Your personal Last.fm tag import always covers the whole account.
+
+Local previews use the last complete sync for your Spotify account. The CLI
+refreshes likes once per `spotify mix`, `spotify saved` or `spotify sync` run that
+needs them, including dry runs. If Spotify denies library access, a batch of
+saved mixes still refreshes independent scrobble mixes and reports an error.
+
+For a liked song the two Spotify pools use saved recording IDs directly.
+**Liked Songs only** skips pinned versions outside the pool and rechecks each
+recording with Spotify before writing. If any have been unliked, sync and
+preview again. **Prefer liked** honors manual pins and searches the catalog for
+the remaining scrobbled tracks.
+
 ## Import tags and preview locally
 
 The CLI reads the local mirror selected by `--username` or `LASTFM_EDIT_USERNAME`.
@@ -27,6 +71,8 @@ Tag imports also need `LASTFM_EDIT_API_KEY`. Set `SCROBBLE_STORE_DIR` or
 ```sh
 scrobble-store tags sync --limit 100 --personal
 scrobble-store tags sync --kind artist --limit 250
+scrobble-store tags sync --pool liked-only --limit 100
+scrobble-store tags list --pool liked-only
 scrobble-store tags list
 scrobble-store playlist 'Night drive' --tag 'funk,soul' --exclude live --rank shuffle --per-artist 2
 scrobble-store playlist 'New jazz' --tag jazz --rank newest --first-played-days 180 --save
@@ -95,6 +141,7 @@ track_weight = 100
 
 [[playlists]]
 name = "Night drive"
+pool = "prefer_liked"
 ranking = "shuffle"
 include_any = ["funk", "soul"]
 include_personal = ["driving"]
@@ -110,9 +157,14 @@ ignore = ["seen live"]
 
 [groups.template]
 name = "Latest {tag}"
+pool = "liked_only"
 ranking = "recent"
 limit = 25
 ```
+
+The `pool` setting accepts `scrobbles`, `liked_only` and `prefer_liked`.
+For the original Rediscover mix, set `pool` in `spotify.toml` or override it
+for one run with `spotify sync --pool liked-only`.
 
 A track must match every `include_all` tag and none of the `exclude` tags.
 If either optional list is set, the track must also match an `include_any`
@@ -175,7 +227,10 @@ XDG data directory, pass `--data-dir` or set `SCROBBLE_STORE_DIR`.
 The refresh token is encrypted for the current Linux user with `systemd-creds`.
 Run the timer under the same user and machine as the login. The state and cache
 default to `scrobble-store/spotify` under their respective XDG directories and
-can be overridden with `--state-dir` and `--cache-dir`.
+can be overridden with `--state-dir` and `--cache-dir`. The Liked Songs cache
+is stored in `liked-songs-v1.json` under that cache directory. To share custom
+locations with the app and local previews, set `SCROBBLE_SPOTIFY_STATE_DIR`
+and `SCROBBLE_SPOTIFY_CACHE_DIR`.
 
 ## Refresh daily
 

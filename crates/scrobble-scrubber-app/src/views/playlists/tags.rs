@@ -14,9 +14,10 @@ fn tag_edit(add: &str, hide: &str) -> TagEdit {
 pub(super) fn Tags(
     snapshot: Snapshot,
     mut refresh: Signal<u32>,
-    on_mix: EventHandler<String>,
+    on_mix: EventHandler<(String, TrackPool)>,
 ) -> Element {
     let core = use_context::<CoreSignal>();
+    let mut pool = use_signal(TrackPool::default);
     let mut search = use_signal(String::new);
     let mut tag_filter = use_signal(String::new);
     let mut limit = use_signal(|| 40usize);
@@ -45,6 +46,7 @@ pub(super) fn Tags(
         let root = core.store_root.clone();
         let user = core.username.clone();
         let options = TagSync {
+            pool: pool(),
             limit: batch(),
             personal: personal(),
             kinds: kind().split_whitespace().map(str::to_owned).collect(),
@@ -86,13 +88,17 @@ pub(super) fn Tags(
     let library = &snapshot.library;
     let query = search().to_lowercase();
     let tag = tag_filter();
-    let counts = &snapshot.counts;
+    let current = pool();
+    let ready = library.require_pool(current).is_ok();
+    let counts = &snapshot.pools[&current].tags;
     let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut matches = library
         .songs
         .iter()
         .filter(|s| {
-            (tag.is_empty() || s.tags.contains_key(&tag))
+            ready
+                && current.includes(s)
+                && (tag.is_empty() || s.tags.contains_key(&tag))
                 && (terms.is_empty() || {
                     let fields = format!(
                         "{} {} {}",
@@ -105,7 +111,12 @@ pub(super) fn Tags(
                 })
         })
         .collect::<Vec<_>>();
-    matches.sort_by_key(|s| std::cmp::Reverse(s.stats.count));
+    matches.sort_by_key(|s| {
+        (
+            current == TrackPool::PreferLiked && s.liked.is_empty(),
+            std::cmp::Reverse(s.stats.count),
+        )
+    });
     let count = matches.len();
     let tracks = track_count_label(count);
     let fetched = library.fetched;
@@ -118,8 +129,25 @@ pub(super) fn Tags(
                 h2 { "Last.fm tags" }
                 span { class: "muted", "{fetched} entries cached" }
             }
-            p { class: "muted",
-                "Start with your most played music. Each batch resumes where the last one stopped."
+            pool::PoolChooser {
+                snapshot: snapshot.clone(),
+                pool: current,
+                tags: true,
+                disabled: running(),
+                onchange: move |value| {
+                    if value != current {
+                        pool.set(value);
+                        tag_filter.set(String::new());
+                        selected.write().clear();
+                        editing.set(None);
+                        limit.set(40);
+                        status.set(String::new());
+                    }
+                },
+                onreload: move |_| {
+                    selected.write().clear();
+                    refresh += 1;
+                },
             }
             div { class: "rediscover-controls",
                 label {
@@ -159,7 +187,7 @@ pub(super) fn Tags(
                         "Stop import"
                     }
                 } else {
-                    button { class: "btn primary", onclick: import, "Import tags" }
+                    button { class: "btn primary", disabled: !ready, onclick: import, "Import tags" }
                 }
             }
             if !status().is_empty() {
@@ -199,7 +227,7 @@ pub(super) fn Tags(
                 if !tag.is_empty() {
                     button {
                         class: "btn primary",
-                        onclick: move |_| on_mix.call(tag_filter()),
+                        onclick: move |_| on_mix.call((tag_filter(), current)),
                         "Make playlist"
                     }
                 }
@@ -298,7 +326,7 @@ pub(super) fn Tags(
                             }
                             div { class: "mix-body",
                                 strong { "{song.stats.track}" }
-                                span { class: "muted", " · {song.stats.artist} · {song.stats.count} plays" }
+                                span { class: "muted", {song_info(song)} }
                                 div { class: "mix-chips",
                                     for (name, source) in &song.tags {
                                         button {

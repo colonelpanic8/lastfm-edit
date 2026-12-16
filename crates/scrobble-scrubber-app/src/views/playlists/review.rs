@@ -1,9 +1,8 @@
 use super::*;
-use scrobble_store::playlists::Song;
-use scrobble_store::spotify::{uris, Choice, Connection, Paths, PrivacyRequired, Review};
+use scrobble_store::spotify::{uris, Choice, PrivacyRequired, Review};
 
 #[component]
-pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
+pub(super) fn SpotifyReview(songs: Vec<Song>, name: String, pool: TrackPool) -> Element {
     let mut busy = use_signal(|| false);
     let mut message = use_signal(String::new);
     let mut review = use_signal(Vec::<Review>::new);
@@ -14,14 +13,7 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
         busy.set(true);
         message.set("Complete login in your browser…".into());
         spawn(async move {
-            let result = run_off_ui_thread(async move {
-                Connection::open(Paths::default())?
-                    .login(|url| {
-                        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-                    })
-                    .await
-            })
-            .await;
+            let result = run_off_ui_thread(connect_spotify()).await;
             message.set(match result {
                 Ok(()) => "Spotify connected.".into(),
                 Err(e) => e.to_string(),
@@ -37,10 +29,12 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
         spawn(async move {
             let result = run_off_ui_thread(async move {
                 let connection = Connection::open(Paths::default())?;
+                let songs = preview.iter().collect::<Vec<_>>();
+                if pool == TrackPool::LikedOnly {
+                    return connection.review_likes(&songs);
+                }
                 let session = connection.session().await?;
-                session
-                    .review(&preview.iter().collect::<Vec<_>>(), preview.len())
-                    .await
+                session.review_pool(&songs, songs.len(), pool).await
             })
             .await;
             match result {
@@ -63,7 +57,7 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
             let result = run_off_ui_thread(async move {
                 let connection = Connection::open(Paths::default())?;
                 let mut session = connection.session().await?;
-                session.publish(&playlist, false, &tracks).await
+                session.publish_pool(&playlist, false, &tracks, pool).await
             })
             .await;
             match result {
@@ -159,7 +153,7 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
                     span { class: "muted", "{i+1}" }
                     div { class: "mix-body",
                         strong { "{song.stats.track}" }
-                        span { class: "muted", " · {song.stats.artist} · {song.stats.count} plays" }
+                        span { class: "muted", {song_info(song)} }
                         div { class: "mix-chips",
                             for (tag, source) in &song.tags {
                                 span {
@@ -212,7 +206,12 @@ pub(super) fn SpotifyReview(songs: Vec<Song>, name: String) -> Element {
                                                 .next()
                                                 .unwrap_or("");
                                             if id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                                                review.write()[i].choice = Choice::Pin(format!("spotify:track:{id}"));
+                                                let uri = format!("spotify:track:{id}");
+                                                if !review.read()[i].allows_pin(&uri) {
+                                                    message.set("Choose a recording from this song’s liked versions.".into());
+                                                    return;
+                                                }
+                                                review.write()[i].choice = Choice::Pin(uri);
                                                 dirty.set(true);
                                                 published.set(false);
                                             } else {

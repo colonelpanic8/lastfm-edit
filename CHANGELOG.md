@@ -6,6 +6,10 @@
   generation. Preview mixes on demand, save rules or per-tag groups, and review
   Spotify recordings before publishing on Linux.
 
+- Choose the track pool for each mix or group. Use your Last.fm history,
+  limit tracks to Spotify Liked Songs, or rank likes first. Sync and tag
+  saved recordings even if you've never scrobbled them.
+
 - Add an opt-in Spotify sync command. Refresh a private playlist from Rediscover's
   Last.fm rankings manually or on a local timer.
 

@@ -1,6 +1,6 @@
 use super::review::SpotifyReview;
 use super::*;
-use scrobble_store::playlists::{split_tags, Group, Ranking, Song};
+use scrobble_store::playlists::{split_tags, Group, Ranking};
 
 const RANKINGS: [(Ranking, &str); 6] = [
     (Ranking::Plays, "Most played"),
@@ -95,9 +95,8 @@ pub(super) fn Composer(
             Err(e) => status.set(e.to_string()),
         }
     };
-    let tracks = track_count_label(library.songs.len());
-    let tag_count = snapshot.counts.len();
-    let tag_unit = if tag_count == 1 { "tag" } else { "tags" };
+    let counts = &snapshot.pools[&current.pool].tags;
+    let needs_sync = current.pool.needs_likes() && library.likes_synced_at.is_none();
     rsx! {
         section { class: "card mix",
             div { class: "row rediscover-heading",
@@ -141,8 +140,18 @@ pub(super) fn Composer(
                     }
                 }
             }
-            p { class: "muted",
-                "{tracks} · {tag_count} {tag_unit}. Leave tags blank to use the whole library."
+            pool::PoolChooser {
+                snapshot: snapshot.clone(),
+                pool: current.pool,
+                onchange: move |pool| {
+                    rule.write().pool = pool;
+                    preview.set(None);
+                    status.set(String::new());
+                },
+                onreload: move |_| {
+                    preview.set(None);
+                    refresh += 1;
+                },
             }
             if let Err(e) = saved {
                 p { role: "alert", "{e}" }
@@ -198,7 +207,7 @@ pub(super) fn Composer(
                 }
             }
             div { class: "mix-chips",
-                for (tag, count) in snapshot.counts.iter().take(12) {
+                for (tag, count) in counts.iter().take(12) {
                     button {
                         class: if current.include_any.contains(tag) { "chip mine" } else { "chip" },
                         onclick: {
@@ -253,16 +262,16 @@ pub(super) fn Composer(
                         "Minimum plays"
                         input {
                             r#type: "number",
-                            min: "1",
+                            min: "0",
                             value: "{current.min_plays}",
-                            oninput: move |e| rule.write().min_plays = e.value().parse().unwrap_or(1),
+                            oninput: move |e| rule.write().min_plays = e.value().parse().unwrap_or(0),
                         }
                     }
                     label {
                         "Maximum plays"
                         input {
                             r#type: "number",
-                            min: "1",
+                            min: "0",
                             placeholder: "Any",
                             value: current.max_plays.map(|n| n.to_string()).unwrap_or_default(),
                             oninput: move |e| rule.write().max_plays = e.value().parse().ok(),
@@ -374,7 +383,7 @@ pub(super) fn Composer(
             }
             div { class: "row",
                 if !is_template {
-                    button { class: "btn primary", onclick: build,
+                    button { class: "btn primary", disabled: needs_sync, onclick: build,
                         if current.ranking == Ranking::Shuffle {
                             "Shuffle & preview"
                         } else {
@@ -424,7 +433,7 @@ pub(super) fn Composer(
             if !status().is_empty() {
                 p { role: "status", "{status}" }
             }
-            if tag_count == 0 {
+            if counts.is_empty() && !needs_sync {
                 p { class: "muted", "Import Last.fm tags or add your own in the Tags tab." }
             }
         }
@@ -433,7 +442,7 @@ pub(super) fn Composer(
                 if songs.is_empty() {
                     section { class: "card", "No matching tracks. Check tag coverage and filters." }
                 } else {
-                    SpotifyReview { songs: songs.clone(), name: r.name.clone() }
+                    SpotifyReview { songs: songs.clone(), name: r.name.clone(), pool: r.pool }
                 }
             }
         }

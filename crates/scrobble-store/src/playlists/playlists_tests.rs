@@ -227,3 +227,169 @@ async fn saving_and_removing_a_rule_preserves_auto_groups_and_rejects_collisions
     assert!(remaining.playlists.is_empty());
     assert_eq!(remaining.groups.len(), 1);
 }
+
+fn likes() -> LikedSongs {
+    use serde_json::json;
+    let recording = |id: &str, artist: &str, title: &str| {
+        json!({
+            "credits":[artist, "Guest"],
+            "recording":{
+                "uri":format!("spotify:track:{id}"), "artist":format!("{artist}, Guest"),
+                "title":title,"album":"LP","exact":true
+            }
+        })
+    };
+    serde_json::from_value(json!({
+        "account":"test", "fetched_at":END, "tracks":[
+            recording("single","a","Se-cond!"),
+            recording("new","C","New"),
+            recording("alt","A","First (Live)")
+        ]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pools_apply_before_ranking_caps_and_limits_without_inventing_scrobbles() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let liked = Rule {
+        pool: TrackPool::LikedOnly,
+        ..rule()
+    };
+    let plain = Library::load(&store, Settings::default()).await.unwrap();
+    for pool in [TrackPool::PreferLiked, TrackPool::LikedOnly] {
+        assert!(plain
+            .generate(&Rule { pool, ..rule() }, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("Sync Spotify"));
+    }
+    let library = Library::load_with_likes(&store, Settings::default(), Some(likes()))
+        .await
+        .unwrap();
+    let titles = |rule: Rule| {
+        library
+            .generate(&rule, 1)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.stats.track.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(rule()), ["First", "Third", "Second"]);
+    assert_eq!(titles(liked.clone()), ["Second", "New", "First (Live)"]);
+    assert_eq!(
+        titles(Rule {
+            pool: TrackPool::PreferLiked,
+            limit: 3,
+            max_tracks_per_artist: Some(1),
+            ..rule()
+        }),
+        ["Second", "New", "Third"]
+    );
+    assert_eq!(
+        titles(Rule {
+            limit: 1,
+            ..liked.clone()
+        }),
+        ["Second"]
+    );
+    assert_eq!(
+        titles(Rule {
+            min_plays: 1,
+            ..liked.clone()
+        }),
+        ["Second"]
+    );
+    assert_eq!(
+        titles(Rule {
+            max_plays: Some(0),
+            ..liked.clone()
+        }),
+        ["New", "First (Live)"]
+    );
+    assert_eq!(
+        titles(Rule {
+            ranking: Ranking::Rediscover,
+            ..liked.clone()
+        }),
+        ["Second"]
+    );
+    assert_eq!(
+        titles(Rule {
+            last_played_days: Some(u64::MAX),
+            ..liked.clone()
+        }),
+        ["Second"]
+    );
+    assert_eq!(
+        titles(Rule {
+            first_played_days: Some(u64::MAX),
+            ..liked
+        }),
+        ["Second"]
+    );
+    assert_eq!(store.scrobble_count(None).await.unwrap(), 6);
+}
+
+#[tokio::test]
+async fn saved_pools_and_tag_groups_include_personal_tags_on_unplayed_likes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let path = dir.path().join("playlists.toml");
+    std::fs::write(&path, "[[playlists]]\nname='Old mix'\n").unwrap();
+    let tags = TagStore::new(dir.path());
+    for (subject, tag) in [
+        (Subject::Artist("A".into()), "all A"),
+        (Subject::Album("C".into(), "LP".into()), "practice"),
+        (Subject::Track("A".into(), "Second".into()), "practice"),
+        (Subject::Artist("B".into()), "unliked"),
+    ] {
+        tags.update(
+            &[subject],
+            TagEdit {
+                add: split_tags(tag),
+                hide: vec![],
+            },
+            true,
+        )
+        .unwrap();
+    }
+    let mix = Rule {
+        pool: TrackPool::PreferLiked,
+        ..rule()
+    };
+    Settings::save_rule(&path, &mix, false).unwrap();
+    Settings::save_group(
+        &path,
+        Group {
+            min_tag_tracks: 1,
+            max_playlists: 10,
+            ignore: vec![],
+            template: Rule {
+                pool: TrackPool::LikedOnly,
+                name: "Liked {tag}".into(),
+                ..rule()
+            },
+        },
+        false,
+    )
+    .unwrap();
+    let settings = Settings::load(&path).unwrap();
+    assert_eq!(settings.playlists[0].pool, TrackPool::Scrobbles);
+    assert_eq!(settings.playlists[1], mix);
+    let library = Library::load_with_likes(&store, settings, Some(likes()))
+        .await
+        .unwrap();
+    let rules = library.expanded().unwrap();
+    assert_eq!(rules.len(), 4);
+    assert!(library.unlinked.is_empty());
+    let practice = rules.iter().find(|r| r.name == "Liked practice").unwrap();
+    assert_eq!(practice.pool, TrackPool::LikedOnly);
+    let songs = library.generate(practice, 1).unwrap();
+    assert_eq!(songs.len(), 2);
+    assert_eq!(songs[1].stats.count, 0);
+    assert_eq!(songs[1].liked[0].uri, "spotify:track:new");
+    assert!(songs[1].tags["practice"].personal);
+    assert!(!rules.iter().any(|r| r.name == "Liked unliked"));
+}

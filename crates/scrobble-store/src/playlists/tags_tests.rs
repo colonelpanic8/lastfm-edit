@@ -57,6 +57,7 @@ fn community_refresh_never_overwrites_personal_tags_or_local_hides() {
             albums: vec![],
             tags: BTreeMap::new(),
             gap_verified: true,
+            liked: vec![],
         };
         super::super::resolve_tags(
             &mut song,
@@ -68,4 +69,65 @@ fn community_refresh_never_overwrites_personal_tags_or_local_hides() {
         assert!(song.tags["private"].personal && song.tags["favorite"].personal);
         assert_eq!(song.tags.len(), 3);
     }
+}
+
+#[tokio::test]
+async fn tag_import_prioritizes_unplayed_likes_and_skips_fresh_lookups() {
+    use crate::playlists::Settings;
+    use crate::spotify::LikedSongs;
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::FsStorage::open(dir.path()).unwrap();
+    let db = TagStore::new(dir.path()).cache().unwrap();
+    let likes: LikedSongs = serde_json::from_value(json!({
+        "account":"test", "fetched_at":1, "tracks":[{
+            "credits":["Band"],
+            "recording":{"uri":"spotify:track:new","artist":"Band","title":"Saved","album":"LP","exact":true}
+        }]
+    })).unwrap();
+    let mut library = Library::load_with_likes(&store, Settings::default(), Some(likes))
+        .await
+        .unwrap();
+    let mut popular = library.songs[0].clone();
+    popular.stats.track = "Popular".into();
+    popular.stats.count = 100;
+    popular.liked.clear();
+    library.songs.push(popular);
+    let first_track = |pool| {
+        pending_subjects(
+            &db,
+            &library,
+            &TagSync {
+                pool,
+                limit: 1,
+                personal: false,
+                kinds: vec!["track".into()],
+            },
+        )
+        .unwrap()
+    };
+    let saved = Subject::Track("Band".into(), "Saved".into());
+    let played = Subject::Track("Band".into(), "Popular".into());
+    assert_eq!(
+        first_track(TrackPool::Scrobbles),
+        std::slice::from_ref(&played)
+    );
+    assert_eq!(
+        first_track(TrackPool::LikedOnly),
+        std::slice::from_ref(&saved)
+    );
+    assert_eq!(
+        first_track(TrackPool::PreferLiked),
+        std::slice::from_ref(&saved)
+    );
+    db.execute(
+        "INSERT INTO community VALUES(?,?,?)",
+        params![
+            serde_json::to_string(&saved.normalized()).unwrap(),
+            "{}",
+            now()
+        ],
+    )
+    .unwrap();
+    assert!(first_track(TrackPool::LikedOnly).is_empty());
+    assert_eq!(first_track(TrackPool::PreferLiked), [played]);
 }

@@ -2,6 +2,7 @@
 mod tags;
 pub use tags::{sync_tags, Subject, TagEdit, TagStore, TagSync};
 
+use crate::spotify::{Candidate, LikedSongs};
 use crate::{FsStorage, Storage, TrackStats};
 use rand::{seq::SliceRandom, SeedableRng};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ pub struct Song {
     pub albums: Vec<String>,
     pub tags: BTreeMap<String, Evidence>,
     pub gap_verified: bool,
+    pub liked: Vec<Candidate>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,10 +50,20 @@ pub struct Library {
     pub as_of: u64,
     pub fetched: usize,
     pub settings: Settings,
+    pub likes_synced_at: Option<u64>,
+    pub liked_recordings: usize,
 }
 
 impl Library {
     pub async fn load(store: &FsStorage, settings: Settings) -> Result<Self> {
+        Self::load_with_likes(store, settings, None).await
+    }
+
+    pub async fn load_with_likes(
+        store: &FsStorage,
+        settings: Settings,
+        likes: Option<LikedSongs>,
+    ) -> Result<Self> {
         let coverage = store.load_coverage().await?;
         let now = now();
         let as_of = coverage
@@ -84,26 +96,33 @@ impl Library {
         let edits = tags.edits()?;
         let metadata = tags.metadata()?;
         let mut unlinked = edits.keys().cloned().collect::<BTreeSet<_>>();
-        let songs = grouped
+        let mut songs = grouped
             .into_values()
             .map(|(stats, mut albums)| {
                 albums.sort();
-                let mut song = Song {
+                Song {
                     gap_verified: stats.last_uts <= as_of
                         && coverage.covers(stats.last_uts..as_of.saturating_add(1)),
                     stats,
                     albums: albums.into_iter().map(|(_, a)| a).collect(),
                     tags: BTreeMap::new(),
-                };
-                if !unlinked.is_empty() {
-                    for subject in song.subjects() {
-                        unlinked.remove(&subject.normalized());
-                    }
+                    liked: Vec::new(),
                 }
-                resolve_tags(&mut song, &metadata, &edits, &settings);
-                song
             })
             .collect();
+        let likes_synced_at = likes.as_ref().map(|v| v.fetched_at);
+        let liked_recordings = likes.as_ref().map_or(0, LikedSongs::recording_count);
+        if let Some(likes) = likes {
+            likes.attach(&mut songs);
+        }
+        for song in &mut songs {
+            if !unlinked.is_empty() {
+                for subject in song.subjects() {
+                    unlinked.remove(&subject.normalized());
+                }
+            }
+            resolve_tags(song, &metadata, &edits, &settings);
+        }
         Ok(Self {
             songs,
             unlinked,
@@ -111,12 +130,18 @@ impl Library {
             edits,
             fetched: metadata.community.len(),
             settings,
+            likes_synced_at,
+            liked_recordings,
         })
     }
 
     pub fn tag_counts(&self) -> Vec<(String, usize)> {
+        self.pool_tag_counts(TrackPool::PreferLiked)
+    }
+
+    pub fn pool_tag_counts(&self, pool: TrackPool) -> Vec<(String, usize)> {
         let mut counts = HashMap::new();
-        for song in &self.songs {
+        for song in self.songs.iter().filter(|song| pool.includes(song)) {
             for tag in song.tags.keys() {
                 *counts.entry(tag.clone()).or_insert(0usize) += 1;
             }
@@ -126,8 +151,16 @@ impl Library {
         tags
     }
 
+    pub fn require_pool(&self, pool: TrackPool) -> Result<()> {
+        if pool.needs_likes() && self.likes_synced_at.is_none() {
+            return Err("Sync Spotify Liked Songs first in the app or with `scrobble-store spotify sync-likes`.".into());
+        }
+        Ok(())
+    }
+
     pub fn generate(&self, rule: &Rule, seed: u64) -> Result<Vec<&Song>> {
         rule.validate()?;
+        self.require_pool(rule.pool)?;
         let normalize = |list: &[String]| {
             list.iter()
                 .map(|v| self.settings.canonical(v))
@@ -148,7 +181,10 @@ impl Library {
                         .get(tag)
                         .is_some_and(|e| e.personal || e.strength >= rule.min_strength)
                 };
-                stats.count >= rule.min_plays
+                rule.pool.includes(song)
+                    && stats.count >= rule.min_plays
+                    && (stats.count > 0
+                        || (rule.first_played_days.is_none() && rule.last_played_days.is_none()))
                     && rule.max_plays.is_none_or(|n| stats.count <= n)
                     && (rule.min_gap_days == 0 || (song.gap_verified && gap >= rule.min_gap_days))
                     && (rule.ranking != Ranking::Rediscover || song.gap_verified)
@@ -188,6 +224,9 @@ impl Library {
                 });
             }
         }
+        if rule.pool == TrackPool::PreferLiked {
+            songs.sort_by_key(|s| s.liked.is_empty());
+        }
         if let Some(cap) = rule.max_tracks_per_artist {
             let mut counts = HashMap::new();
             songs.retain(|s| {
@@ -202,16 +241,17 @@ impl Library {
 
     pub fn expanded(&self) -> Result<Vec<Rule>> {
         let mut rules = self.settings.playlists.clone();
-        let counts = if self.settings.groups.is_empty() {
-            vec![]
-        } else {
-            self.tag_counts()
-        };
+        let mut counts = HashMap::new();
         for group in &self.settings.groups {
             if !group.template.name.contains("{tag}") {
                 return Err("Playlist group names must contain {tag}".into());
             }
+            if group.template.pool.needs_likes() && self.likes_synced_at.is_none() {
+                continue;
+            }
             for (tag, _) in counts
+                .entry(group.template.pool)
+                .or_insert_with(|| self.pool_tag_counts(group.template.pool))
                 .iter()
                 .filter(|(tag, n)| {
                     *n >= group.min_tag_tracks
@@ -326,10 +366,38 @@ pub enum Ranking {
     Rediscover,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum TrackPool {
+    /// Only tracks in your Last.fm history.
+    #[default]
+    Scrobbles,
+    /// Spotify Liked Songs, including songs with no scrobbles.
+    LikedOnly,
+    /// Spotify Liked Songs first, then the rest of your scrobbles.
+    PreferLiked,
+}
+
+impl TrackPool {
+    pub fn needs_likes(self) -> bool {
+        self != Self::Scrobbles
+    }
+
+    pub fn includes(self, song: &Song) -> bool {
+        match self {
+            Self::Scrobbles => song.stats.count > 0,
+            Self::LikedOnly => !song.liked.is_empty(),
+            Self::PreferLiked => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
     pub name: String,
+    pub pool: TrackPool,
     pub ranking: Ranking,
     pub include_any: Vec<String>,
     pub include_all: Vec<String>,
@@ -349,13 +417,14 @@ impl Default for Rule {
     fn default() -> Self {
         Self {
             name: String::new(),
+            pool: TrackPool::default(),
             ranking: Ranking::Plays,
             include_any: vec![],
             include_all: vec![],
             include_personal: vec![],
             exclude: vec![],
             min_strength: 0,
-            min_plays: 1,
+            min_plays: 0,
             max_plays: None,
             min_gap_days: 0,
             gap_weight: 50,

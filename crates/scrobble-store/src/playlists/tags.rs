@@ -1,4 +1,4 @@
-use super::{clean, now, Library, Result};
+use super::{clean, now, Library, Result, TrackPool};
 use crate::durable;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,7 @@ impl TagStore {
 }
 
 pub struct TagSync {
+    pub pool: TrackPool,
     pub limit: usize,
     pub personal: bool,
     pub kinds: Vec<String>,
@@ -293,8 +294,40 @@ fn parse_community(data: &Value) -> Result<Tags> {
     Ok(tags)
 }
 
-/// Fetch high-play subjects first. A successful lookup, including an empty one,
-/// is checkpointed before the next request.
+fn pending_subjects(db: &Connection, library: &Library, options: &TagSync) -> Result<Vec<Subject>> {
+    library.require_pool(options.pool)?;
+    let mut pending = BTreeMap::new();
+    for song in library.songs.iter().filter(|s| options.pool.includes(s)) {
+        for subject in song.subjects() {
+            if !options.kinds.is_empty() && !options.kinds.iter().any(|s| s == subject.kind()) {
+                continue;
+            }
+            let entry = pending
+                .entry(subject.normalized())
+                .or_insert((0_u64, false, subject));
+            entry.0 += song.stats.count;
+            entry.1 |= options.pool == TrackPool::PreferLiked && !song.liked.is_empty();
+        }
+    }
+    {
+        let mut statement = db.prepare("SELECT subject FROM community WHERE fetched > ?")?;
+        let mut rows = statement.query([now().saturating_sub(30 * 86400)])?;
+        while let Some(row) = rows.next()? {
+            pending.remove(&serde_json::from_str::<Subject>(&row.get::<_, String>(0)?)?);
+        }
+    }
+    let mut work: Vec<_> = pending.into_values().collect();
+    work.sort_by_key(|(count, priority, s)| {
+        (!*priority, std::cmp::Reverse(*count), s.kind() != "artist")
+    });
+    Ok(work
+        .into_iter()
+        .take(options.limit)
+        .map(|(_, _, s)| s)
+        .collect())
+}
+
+/// Each successful lookup, including an empty one, is checkpointed before the next request.
 pub async fn sync_tags(
     root: &Path,
     library: &Library,
@@ -309,28 +342,7 @@ pub async fn sync_tags(
     let _lease = durable::try_lease(&root.join("index/tag-import.lock"))?
         .ok_or("A tag import is already running")?;
     let db = TagStore::new(root).cache()?;
-    let mut pending = BTreeMap::new();
-    for song in &library.songs {
-        for subject in song.subjects() {
-            if !options.kinds.is_empty() && !options.kinds.iter().any(|s| s == subject.kind()) {
-                continue;
-            }
-            let entry = pending
-                .entry(subject.normalized())
-                .or_insert((0_u64, subject));
-            entry.0 += song.stats.count;
-        }
-    }
-    {
-        let mut statement = db.prepare("SELECT subject FROM community WHERE fetched > ?")?;
-        let mut rows = statement.query([now().saturating_sub(30 * 86400)])?;
-        while let Some(row) = rows.next()? {
-            pending.remove(&serde_json::from_str::<Subject>(&row.get::<_, String>(0)?)?);
-        }
-    }
-    let mut work: Vec<_> = pending.into_values().collect();
-    work.sort_by_key(|(count, s)| (std::cmp::Reverse(*count), s.kind() != "artist"));
-    work.truncate(options.limit);
+    let work = pending_subjects(&db, library, &options)?;
     let mut api = LastFm {
         key,
         client: reqwest::Client::builder()
@@ -352,7 +364,7 @@ pub async fn sync_tags(
         )?;
     }
     let total = work.len();
-    for (i, (_, subject)) in work.into_iter().enumerate() {
+    for (i, subject) in work.into_iter().enumerate() {
         if !progress(i, total) {
             return Ok(i);
         }

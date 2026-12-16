@@ -41,7 +41,10 @@ pub(super) async fn authorize(
         ("client_id", client_id),
         ("response_type", "code"),
         ("redirect_uri", &redirect_uri),
-        ("scope", "playlist-modify-private playlist-read-private"),
+        (
+            "scope",
+            "playlist-modify-private playlist-read-private user-library-read",
+        ),
         ("code_challenge_method", "S256"),
         ("code_challenge", &challenge),
         ("state", &state),

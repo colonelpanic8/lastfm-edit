@@ -1,11 +1,13 @@
 mod api;
 mod auth;
+mod likes;
 
 use self::api::{http_client, Spotify};
 use crate::durable;
 use crate::insights::rediscover::Options;
-use crate::playlists::{clean, now, Ranking, Result, Rule, Song};
-pub use api::{Candidate, PrivacyRequired};
+use crate::playlists::{clean, now, Ranking, Result, Rule, Song, TrackPool};
+pub use api::{Candidate, LibraryAccessRequired, PrivacyRequired};
+pub use likes::LikedSongs;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -20,6 +22,7 @@ struct Config {
     client_id: String,
     lastfm_username: Option<String>,
     playlist_name: String,
+    pool: TrackPool,
     redirect_port: u16,
     limit: usize,
     min_plays: u64,
@@ -34,6 +37,7 @@ impl Default for Config {
             client_id: String::new(),
             lastfm_username: None,
             playlist_name: "Forgotten Favorites".into(),
+            pool: TrackPool::Scrobbles,
             redirect_port: auth::DEFAULT_PORT,
             limit: 50,
             min_plays: rank.min_plays,
@@ -77,6 +81,7 @@ pub struct Review {
     pub albums: Vec<String>,
     pub candidates: Vec<Candidate>,
     pub choice: Choice,
+    pub liked_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -88,16 +93,21 @@ pub enum Choice {
 }
 
 impl Review {
+    pub fn allows_pin(&self, uri: &str) -> bool {
+        !self.liked_only || self.candidates.iter().any(|c| c.uri == uri)
+    }
+
     pub fn uri(&self) -> Option<&str> {
         match &self.choice {
             Choice::Auto => api::best(&self.candidates, &self.albums).map(|t| t.uri.as_str()),
             Choice::Skip => None,
-            Choice::Pin(uri) => Some(uri),
+            Choice::Pin(uri) => self.allows_pin(uri).then_some(uri),
         }
     }
 
     pub fn status(&self) -> &'static str {
         match &self.choice {
+            Choice::Pin(uri) if !self.allows_pin(uri) => "Pinned recording is outside Liked Songs",
             Choice::Pin(_) => "Pinned",
             Choice::Skip => "Skipped",
             Choice::Auto if self.uri().is_some() => "Matched",
@@ -140,18 +150,36 @@ pub struct Paths {
 pub struct Connection {
     config: Config,
     state_dir: PathBuf,
-    cache: PathBuf,
+    cache_dir: PathBuf,
     client: reqwest::Client,
     _lease: fs::File,
 }
 
+impl Paths {
+    fn state_dir(&self) -> Result<PathBuf> {
+        location(
+            &self.state_dir,
+            "SCROBBLE_SPOTIFY_STATE_DIR",
+            dirs::state_dir,
+            "spotify",
+        )
+    }
+
+    fn cache_dir(&self) -> Result<PathBuf> {
+        location(
+            &self.cache_dir,
+            "SCROBBLE_SPOTIFY_CACHE_DIR",
+            dirs::cache_dir,
+            "spotify",
+        )
+    }
+}
+
 impl Connection {
     pub fn open(paths: Paths) -> Result<Self> {
-        let path = |provided: Option<PathBuf>, var: &str| {
-            provided.or_else(|| std::env::var_os(var).map(PathBuf::from))
-        };
         let config_path = location(
-            &path(paths.config, "SCROBBLE_SPOTIFY_CONFIG"),
+            &paths.config,
+            "SCROBBLE_SPOTIFY_CONFIG",
             dirs::config_dir,
             "spotify.toml",
         )?;
@@ -161,23 +189,14 @@ impl Connection {
         if config.client_id.is_empty() {
             return Err("Set client_id in spotify.toml".into());
         }
-        let state_dir = location(
-            &path(paths.state_dir, "SCROBBLE_SPOTIFY_STATE_DIR"),
-            dirs::state_dir,
-            "spotify",
-        )?;
-        let cache = location(
-            &path(paths.cache_dir, "SCROBBLE_SPOTIFY_CACHE_DIR"),
-            dirs::cache_dir,
-            "spotify",
-        )?
-        .join("candidates-v2.json");
+        let state_dir = paths.state_dir()?;
+        let cache_dir = paths.cache_dir()?;
         let lease = durable::try_lease(&state_dir.join("sync.lock"))?
             .ok_or("Another Spotify command is running")?;
         Ok(Self {
             config,
             state_dir,
-            cache,
+            cache_dir,
             client: http_client()?,
             _lease: lease,
         })
@@ -190,6 +209,7 @@ impl Connection {
     pub fn legacy_rule(&self) -> Rule {
         Rule {
             name: self.config.playlist_name.clone(),
+            pool: self.config.pool,
             ranking: Ranking::Rediscover,
             min_plays: self.config.min_plays,
             min_gap_days: self.config.min_gap_days,
@@ -256,6 +276,35 @@ impl Connection {
         })
     }
 
+    pub fn review_likes(&self, songs: &[&Song]) -> Result<Vec<Review>> {
+        self.review_rows(songs, TrackPool::LikedOnly)
+    }
+
+    fn review_rows(&self, songs: &[&Song], pool: TrackPool) -> Result<Vec<Review>> {
+        let choices: BTreeMap<String, Choice> =
+            read_json(&self.state_dir.join("choices.json"))?.unwrap_or_default();
+        songs
+            .iter()
+            .map(|song| {
+                let artist = &song.stats.artist;
+                let title = &song.stats.track;
+                let key = serde_json::to_string(&(artist, title))?;
+                Ok(Review {
+                    artist: artist.clone(),
+                    title: title.clone(),
+                    albums: song.albums.clone(),
+                    candidates: if pool.needs_likes() {
+                        song.liked.clone()
+                    } else {
+                        vec![]
+                    },
+                    choice: choices.get(&key).cloned().unwrap_or_default(),
+                    liked_only: pool == TrackPool::LikedOnly,
+                })
+            })
+            .collect()
+    }
+
     pub fn save_choices(&self, rows: &[Review]) -> Result<()> {
         let path = self.state_dir.join("choices.json");
         let mut choices: BTreeMap<String, Choice> = read_json(&path)?.unwrap_or_default();
@@ -285,11 +334,22 @@ pub struct Session<'a> {
 
 impl Session<'_> {
     pub async fn review(&self, songs: &[&Song], limit: usize) -> Result<Vec<Review>> {
+        self.review_pool(songs, limit, TrackPool::Scrobbles).await
+    }
+
+    pub async fn review_pool(
+        &self,
+        songs: &[&Song],
+        limit: usize,
+        pool: TrackPool,
+    ) -> Result<Vec<Review>> {
         let spotify = Spotify::new(&self.connection.client, &self.access);
-        let path = &self.connection.cache;
-        let choices: BTreeMap<String, Choice> =
-            read_json(&self.connection.state_dir.join("choices.json"))?.unwrap_or_default();
-        let mut cache: Cache = read_json(path)?.unwrap_or_default();
+        let path = self.connection.cache_dir.join("candidates-v2.json");
+        let mut cache: Cache = if pool == TrackPool::LikedOnly {
+            Cache::default()
+        } else {
+            read_json(&path)?.unwrap_or_default()
+        };
         if cache.account != self.state.account {
             cache = Cache {
                 account: self.state.account.clone(),
@@ -298,39 +358,32 @@ impl Session<'_> {
         }
         cache.tracks.retain(|_, v| v.expires > now());
         let mut rows = Vec::new();
-        for song in songs {
-            let artist = &song.stats.artist;
-            let title = &song.stats.track;
-            let key = serde_json::to_string(&(artist, title))?;
-            let choice = choices.get(&key).cloned().unwrap_or_default();
-            let candidates = match cache.tracks.get(&key) {
-                Some(entry) => entry.candidates.clone(),
-                None if choice != Choice::Auto => vec![],
-                None => {
-                    let candidates = spotify.search(artist, title).await?;
-                    let ttl = if candidates.is_empty() {
-                        86400
-                    } else {
-                        7 * 86400
-                    };
-                    cache.tracks.insert(
-                        key,
-                        Search {
-                            expires: now() + ttl,
-                            candidates: candidates.clone(),
-                        },
-                    );
-                    write_private_json(path, &cache)?;
-                    candidates
-                }
-            };
-            rows.push(Review {
-                artist: artist.clone(),
-                title: title.clone(),
-                albums: song.albums.clone(),
-                candidates,
-                choice,
-            });
+        for mut row in self.connection.review_rows(songs, pool)? {
+            if !row.liked_only && row.candidates.is_empty() {
+                let key = serde_json::to_string(&(&row.artist, &row.title))?;
+                row.candidates = match cache.tracks.get(&key) {
+                    Some(entry) => entry.candidates.clone(),
+                    None if row.choice != Choice::Auto => vec![],
+                    None => {
+                        let candidates = spotify.search(&row.artist, &row.title).await?;
+                        let ttl = if candidates.is_empty() {
+                            86400
+                        } else {
+                            7 * 86400
+                        };
+                        cache.tracks.insert(
+                            key,
+                            Search {
+                                expires: now() + ttl,
+                                candidates: candidates.clone(),
+                            },
+                        );
+                        write_private_json(&path, &cache)?;
+                        candidates
+                    }
+                };
+            }
+            rows.push(row);
             if uris(&rows, limit).len() == limit {
                 break;
             }
@@ -339,9 +392,20 @@ impl Session<'_> {
     }
 
     pub async fn publish(&mut self, name: &str, legacy: bool, tracks: &[String]) -> Result<String> {
+        self.publish_pool(name, legacy, tracks, TrackPool::Scrobbles)
+            .await
+    }
+
+    pub async fn publish_pool(
+        &mut self,
+        name: &str,
+        legacy: bool,
+        tracks: &[String],
+        pool: TrackPool,
+    ) -> Result<String> {
         let spotify = Spotify::new(&self.connection.client, &self.access);
         self.connection
-            .publish_to(&spotify, &mut self.state, name, legacy, tracks)
+            .publish_to(&spotify, &mut self.state, name, legacy, tracks, pool)
             .await
     }
 }
@@ -354,6 +418,7 @@ impl Connection {
         name: &str,
         legacy: bool,
         tracks: &[String],
+        pool: TrackPool,
     ) -> Result<String> {
         if tracks.is_empty() || tracks.len() > 100 || tracks.iter().any(|s| !api::valid_uri(s)) {
             return Err("No valid track list (1–100). Playlist left intact.".into());
@@ -373,6 +438,9 @@ impl Connection {
             });
             (entry.marker, entry.id.clone())
         };
+        if pool == TrackPool::LikedOnly {
+            spotify.require_liked(tracks).await?;
+        }
         let id = match id {
             Some(id) => id,
             None => {
@@ -398,11 +466,13 @@ impl Connection {
 
 fn location(
     override_path: &Option<PathBuf>,
+    variable: &str,
     directory: fn() -> Option<PathBuf>,
     name: &str,
 ) -> Result<PathBuf> {
     override_path
         .clone()
+        .or_else(|| std::env::var_os(variable).map(PathBuf::from))
         .or_else(|| directory().map(|dir| dir.join("scrobble-store").join(name)))
         .ok_or_else(|| format!("Cannot determine the Spotify {name} location").into())
 }
