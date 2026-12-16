@@ -956,7 +956,7 @@ input.history-search {
   background: var(--bg); color: inherit; font: inherit;
   border: 1px solid var(--border); border-radius: 5px; padding: 6px 8px;
 }
-.rediscover-controls select {
+.rediscover-controls select, .mix .mix-select {
   appearance: none;
   padding-right: 26px;
   background: linear-gradient(45deg, transparent 50%, var(--muted) 50%) right 12px center / 5px 5px no-repeat,
@@ -975,3 +975,29 @@ input.history-search {
 .rediscover td:first-child, .rediscover th:first-child { text-align: left; }
 .rediscover small { display: block; color: var(--muted); }
 .rediscover-results + button { margin-top: 12px; }
+
+.mix { display: grid; gap: 14px; min-width: 0; }
+.mix h2, .mix p { margin: 0; }
+.mix h2 { font-size: 17px; }
+.mix .rediscover-controls { align-items: end; gap: 12px; }
+.mix .rediscover-controls label { flex: 1 1 155px; min-width: 0; font-size: 13px; }
+.mix .rediscover-controls input:not([type=checkbox]), .mix .rediscover-controls select { width: 100%; min-width: 0; }
+.mix .rediscover-controls label.inline-check { display: flex; align-items: center; padding: 8px 0; }
+.mix input { accent-color: var(--accent); }
+.mix-select { max-width: 240px; }
+.mix details > .rediscover-controls { margin: 10px 0; }
+.mix summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhere; }
+.mix details[open] > summary { margin-bottom: 10px; }
+.mix-track { display: flex; gap: 12px; align-items: baseline; border-top: 1px solid var(--border); padding-top: 12px; }
+.mix-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mix-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.mix-body .mix-chips { margin: 7px 0; }
+.mix .chip { color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); padding: 3px 8px; border-radius: 12px; font-size: 12px; }
+.mix .chip.mine, .mix button.chip:hover { color: var(--accent); border-color: var(--accent); }
+.mix button.chip { cursor: pointer; }
+.mix-link, .mix a { background: none; border: none; padding: 0; color: var(--accent); font-size: 13px; cursor: pointer; }
+.mix-link:hover, .mix a:hover { text-decoration: underline; }
+.mix-editor, .mix-bulk { position: sticky; top: 0; z-index: 1; background: var(--surface-2); padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius); }
+.mix-editor .rediscover-controls, .mix-candidate { margin-top: 10px; }
+.mix [role=alert] { color: var(--danger); }
+.mix [role=status] { overflow-wrap: anywhere; user-select: text; }

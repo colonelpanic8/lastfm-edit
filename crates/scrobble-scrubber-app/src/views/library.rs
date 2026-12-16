@@ -63,21 +63,23 @@ struct DrillData {
 
 #[component]
 pub fn Library() -> Element {
-    let mut rediscover = use_signal(|| false);
+    let mut tab = use_signal(|| "Overview");
     rsx! {
         div { class: "page",
             h1 { "Library" }
             div { class: "tabs", aria_label: "Library view",
-                for (show, label) in [(false, "Overview"), (true, "Rediscover")] {
+                for label in ["Overview", "Rediscover", "Playlists", "Tags"] {
                     button {
-                        class: if rediscover() == show { "tab active" } else { "tab" },
-                        aria_pressed: rediscover() == show,
-                        onclick: move |_| rediscover.set(show),
+                        class: if tab() == label { "tab active" } else { "tab" },
+                        aria_pressed: tab() == label,
+                        onclick: move |_| tab.set(label),
                         "{label}"
                     }
                 }
             }
-            if rediscover() { super::rediscover::Rediscover {} } else { Overview {} }
+            if tab() == "Rediscover" { super::rediscover::Rediscover {} }
+            else if tab() == "Overview" { Overview {} }
+            else { super::playlists::Workspace { tags: tab() == "Tags", on_mix: move |_| tab.set("Playlists") } }
         }
     }
 }

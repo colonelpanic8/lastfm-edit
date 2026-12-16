@@ -3,6 +3,13 @@
 Scrobble Scrubber is the native Dioxus interface for reviewing and applying Last.fm
 metadata cleanup. The same Rust backend runs in the Linux desktop and Android builds.
 
+## Playlists
+
+In **Library → Tags**, import Last.fm tags and edit local tags for tracks,
+artists, or albums. Open **Library → Playlists** to create and save mixes.
+The Linux app can review Spotify matches and publish private playlists.
+See [playlist setup and examples](../scrobble-store/README.md).
+
 ## Mobile login
 
 On a fresh install, enter a Last.fm username and password in the app's sign-in form.

@@ -3,6 +3,7 @@
 pub mod dashboard;
 pub mod history;
 pub mod library;
+mod playlists;
 mod rediscover;
 pub mod review;
 pub mod sync;

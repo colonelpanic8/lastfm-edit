@@ -96,6 +96,7 @@ pub struct AppCore {
     pub runner_id: Uuid,
     /// False when LASTFM_EDIT_API_KEY is unset; sync controls disabled.
     pub sync_available: bool,
+    pub tag_api_key: Option<String>,
     pub rules_empty: bool,
     /// Hash of the active rule set (None when empty) — for spotting stale planning
     /// coverage in the UI before the planner resets it.
@@ -227,7 +228,7 @@ fn load_config() -> FileConfig {
     }
 }
 
-fn app_files_dir() -> Option<PathBuf> {
+pub(crate) fn app_files_dir() -> Option<PathBuf> {
     #[cfg(target_os = "android")]
     {
         let files_dir = manganis::android::with_activity(|env, activity| {
@@ -772,7 +773,7 @@ async fn build(
         store_root.join("artwork.json"),
     )
     .map_err(StartupError::Other)?;
-    let (sync, sync_events) = match api_key {
+    let (sync, sync_events) = match api_key.clone() {
         Some(api_key) if !api_key.is_empty() => {
             let api_client =
                 lastfm_edit::LastFmApiClientImpl::new(http_client()?, username.clone(), api_key);
@@ -798,6 +799,7 @@ async fn build(
             store_root,
             runner_id,
             sync_available: sync.is_some(),
+            tag_api_key: api_key,
             rules_empty,
             rules_hash: active_rules_hash,
             artwork: Arc::new(artwork),

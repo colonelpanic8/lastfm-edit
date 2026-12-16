@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add Last.fm and local tags to Library, with bulk editing and tag-based playlist
+  generation. Preview mixes on demand, save rules or per-tag groups, and review
+  Spotify recordings before publishing on Linux.
+
+- Add an opt-in Spotify sync command. Refresh a private playlist from Rediscover's
+  Last.fm rankings manually or on a local timer.
+
 ## Scrobble Scrubber 0.3.0 (2026-11-24)
 
 - Add Rediscover to Library. Find frequently played tracks that have been absent
